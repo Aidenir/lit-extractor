@@ -5,10 +5,16 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "scrape": "node scraper.js",
+    "start": "node server.js",
+    "pack-stories": "tar -cJ stories/ | split -b 90m - stories.tar.xz.",
+    "unpack-stories": "cat stories.tar.xz.* | tar -xJ"
   },
   "dependencies": {
-    "@arrow-js/core": "^1.0.0-alpha.10"
+    "@arrow-js/core": "^1.0.0-alpha.10",
+    "express": "^4.22.1",
+    "node-fetch": "^3.3.2"
   },
   "devDependencies": {
     "vite": "^5.0.0"

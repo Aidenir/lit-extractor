@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>lit-extractor</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#111111">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="lit-extractor">
+</head>
+<body>
+  <header>
+    <h1><a href="#" id="home-link">lit-extractor</a></h1>
+    <div class="header-actions">
+      <a href="#" id="random-btn" title="Random story">Random</a>
+      <a href="#history" id="history-link">History</a>
+      <a href="#bookmarks" id="bookmarks-link">Bookmarks</a>
+      <a href="#lists" id="lists-link">Lists</a>
+      <a href="#scraper" id="scraper-link">Scraper</a>
+      <span id="scraper-indicator" class="hidden"></span>
+    </div>
+    <div class="search-bar">
+      <input type="text" id="search-input" placeholder="Search stories or authors..." />
+    </div>
+  </header>
+
+  <main>
+    <aside id="sidebar">
+      <h3>Categories</h3>
+      <ul id="category-list"></ul>
+    </aside>
+
+    <section id="story-list-view">
+      <div id="popular-tags"></div>
+      <div id="active-filters"></div>
+      <div id="story-list-header">
+        <span id="result-count"></span>
+        <select id="sort-select">
+          <option value="title">Title A-Z</option>
+          <option value="title-desc">Title Z-A</option>
+          <option value="rating">Highest Rated</option>
+          <option value="views">Most Viewed</option>
+          <option value="favorites">Most Favorited</option>
+          <option value="date">Newest</option>
+          <option value="date-asc">Oldest</option>
+          <option value="words">Longest</option>
+          <option value="words-asc">Shortest</option>
+        </select>
+      </div>
+      <div id="quick-views"></div>
+      <div id="story-list"></div>
+      <div id="pagination"></div>
+    </section>
+
+    <section id="bookmarks-view" class="hidden">
+      <h2>Bookmarks</h2>
+      <div id="bookmarks-list"></div>
+    </section>
+
+    <section id="history-view" class="hidden">
+      <h2>Reading History</h2>
+      <div id="history-list"></div>
+    </section>
+
+    <section id="lists-view" class="hidden">
+      <h2>Reading Lists</h2>
+      <div id="lists-controls">
+        <input type="text" id="new-list-input" placeholder="New list name..." />
+        <button id="create-list-btn">Create</button>
+      </div>
+      <div id="lists-content"></div>
+    </section>
+
+    <section id="scraper-view" class="hidden">
+      <h2>Scraper</h2>
+      <div id="scraper-controls">
+        <select id="scraper-task">
+          <option value="scrape">Scrape category</option>
+          <option value="update-metadata">Update metadata</option>
+          <option value="fix-pages">Fix pages</option>
+        </select>
+        <input type="text" id="scraper-category" placeholder="category-slug" value="taboo-sex-stories" />
+        <button id="scraper-start-btn">Start</button>
+        <button id="scraper-stop-btn" disabled>Stop</button>
+      </div>
+      <div id="scraper-status"></div>
+      <div id="scraper-log"></div>
+    </section>
+
+    <section id="story-reader" class="hidden">
+      <div class="story-toolbar">
+        <button id="back-btn">&larr; Back</button>
+        <button id="bookmark-btn">Bookmark</button>
+        <button id="mark-read-btn">Mark as read</button>
+        <div class="add-to-list-wrap">
+          <button id="add-to-list-btn">+ List</button>
+          <div id="list-dropdown" class="hidden"></div>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <div class="font-controls">
+          <button id="font-down" title="Decrease font size">A-</button>
+          <button id="font-up" title="Increase font size">A+</button>
+        </div>
+        <div class="theme-controls">
+          <button class="theme-btn" data-theme="dark" title="Dark theme">D</button>
+          <button class="theme-btn" data-theme="light" title="Light theme">L</button>
+          <button class="theme-btn" data-theme="sepia" title="Sepia theme">S</button>
+        </div>
+      </div>
+      <div id="reading-time-bar"></div>
+      <h2 id="story-title"></h2>
+      <div id="story-meta"></div>
+      <div id="story-content"></div>
+      <div id="story-nav"></div>
+      <div id="series-chapters"></div>
+      <div id="more-by-author"></div>
+      <div id="related-stories"></div>
+    </section>
+  </main>
+
+  <div id="keyboard-help" class="hidden">
+    <div class="keyboard-help-content">
+      <h3>Keyboard Shortcuts</h3>
+      <div><kbd>&larr;</kbd> / <kbd>&rarr;</kbd> Previous / next page</div>
+      <div><kbd>b</kbd> Toggle bookmark</div>
+      <div><kbd>r</kbd> Random story</div>
+      <div><kbd>/</kbd> Focus search</div>
+      <div><kbd>Esc</kbd> Back to list</div>
+      <div><kbd>?</kbd> Show this help</div>
+      <button id="close-help">Close</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js');
+    }
+  </script>
+</body>
+</html>
