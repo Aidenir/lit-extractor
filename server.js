@@ -3,21 +3,22 @@ import * as fs from 'fs/promises';
 import { readFileSync, existsSync } from 'fs';
 import * as path from 'path';
 import https from 'https';
-import { scrapeCategory, updateMetadata, fixPages } from './scraper-lib.js';
+import { scrapeCategory, updateMetadata, fixPages, scrapeNewFromFeed } from './scraper-lib.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 const STORIES_DIR = process.env.STORIES_DIR || './stories';
+const DATA_DIR = process.env.DATA_DIR || '.';
 
 let storyIndex = [];
 
 // --- Scraper task runner ---
 let activeTask = null; // { task, abortController, progress, startedAt }
-const BOOKMARKS_FILE = path.resolve('./bookmarks.json');
-const PROGRESS_FILE = path.resolve('./progress.json');
-const HISTORY_FILE = path.resolve('./history.json');
-const READ_FILE = path.resolve('./read.json');
-const READING_LISTS_FILE = path.resolve('./reading-lists.json');
+const BOOKMARKS_FILE = path.resolve(DATA_DIR, 'bookmarks.json');
+const PROGRESS_FILE = path.resolve(DATA_DIR, 'progress.json');
+const HISTORY_FILE = path.resolve(DATA_DIR, 'history.json');
+const READ_FILE = path.resolve(DATA_DIR, 'read.json');
+const READING_LISTS_FILE = path.resolve(DATA_DIR, 'reading-lists.json');
 
 function makeJsonHelpers(filePath, defaultValue) {
   return {
@@ -48,20 +49,68 @@ async function saveBookmarks(bookmarks) {
   await fs.writeFile(BOOKMARKS_FILE, JSON.stringify(bookmarks, null, 2), 'utf-8');
 }
 
+const REFRESH_FILE = path.resolve(DATA_DIR, 'refresh-run.json');
+
 const { load: loadProgress, save: saveProgress } = makeJsonHelpers(PROGRESS_FILE, () => []);
 const { load: loadHistory, save: saveHistory } = makeJsonHelpers(HISTORY_FILE, () => []);
 const { load: loadRead, save: saveRead } = makeJsonHelpers(READ_FILE, () => []);
 const { load: loadReadingLists, save: saveReadingLists } = makeJsonHelpers(READING_LISTS_FILE, () => []);
+const { load: loadRefresh, save: saveRefresh } = makeJsonHelpers(REFRESH_FILE, () => null);
+
+async function listCategories() {
+  const storiesPath = path.resolve(STORIES_DIR);
+  try {
+    const entries = await fs.readdir(storiesPath, { withFileTypes: true });
+    return entries.filter(e => e.isDirectory()).map(e => e.name);
+  } catch {
+    return [];
+  }
+}
+
+// Parse one story file's header into an index entry (reads only the first 1KB).
+async function parseStoryEntry(filePath, file, category) {
+  const handle = await fs.open(filePath, 'r');
+  const buf = Buffer.alloc(1024);
+  await handle.read(buf, 0, 1024, 0);
+  await handle.close();
+
+  const header = buf.toString('utf-8');
+  const get = (key) => header.match(new RegExp(`^${key}: (.+)`, 'm'))?.[1]?.trim() || '';
+
+  const title = get('Title') || file.replace('.txt', '');
+  const author = get('Author');
+  const ratingMatch = get('Rating').match(/([\d.]+)\s*\((\d+)/);
+  return {
+    title,
+    titleLower: title.toLowerCase(),
+    author,
+    authorLower: author.toLowerCase(),
+    url: get('URL'),
+    pages: parseInt(get('Pages')) || 1,
+    description: get('Description'),
+    rating: ratingMatch ? parseFloat(ratingMatch[1]) : 0,
+    ratingCount: ratingMatch ? parseInt(ratingMatch[2]) : 0,
+    views: parseInt(get('Views')) || 0,
+    favorites: parseInt(get('Favorites')) || 0,
+    comments: parseInt(get('Comments')) || 0,
+    words: parseInt(get('Words')) || 0,
+    readingTime: parseInt(get('Reading Time')) || 0,
+    date: get('Date'),
+    tags: get('Tags') ? get('Tags').split(', ') : [],
+    series: get('Series'),
+    isHot: get('Hot') === 'true',
+    category,
+    filename: file,
+    filePath,
+  };
+}
 
 async function buildIndex() {
   storyIndex = [];
   const storiesPath = path.resolve(STORIES_DIR);
 
-  let categories;
-  try {
-    const entries = await fs.readdir(storiesPath, { withFileTypes: true });
-    categories = entries.filter(e => e.isDirectory()).map(e => e.name);
-  } catch {
+  const categories = await listCategories();
+  if (categories.length === 0) {
     console.log('No stories directory found. Start the scraper first.');
     return;
   }
@@ -72,42 +121,8 @@ async function buildIndex() {
     const txtFiles = files.filter(f => f.endsWith('.txt'));
 
     for (const file of txtFiles) {
-      const filePath = path.join(catPath, file);
       try {
-        const handle = await fs.open(filePath, 'r');
-        const buf = Buffer.alloc(1024);
-        await handle.read(buf, 0, 1024, 0);
-        await handle.close();
-
-        const header = buf.toString('utf-8');
-        const get = (key) => header.match(new RegExp(`^${key}: (.+)`, 'm'))?.[1]?.trim() || '';
-
-        const title = get('Title') || file.replace('.txt', '');
-        const author = get('Author');
-        const ratingMatch = get('Rating').match(/([\d.]+)\s*\((\d+)/);
-        storyIndex.push({
-          title,
-          titleLower: title.toLowerCase(),
-          author,
-          authorLower: author.toLowerCase(),
-          url: get('URL'),
-          pages: parseInt(get('Pages')) || 1,
-          description: get('Description'),
-          rating: ratingMatch ? parseFloat(ratingMatch[1]) : 0,
-          ratingCount: ratingMatch ? parseInt(ratingMatch[2]) : 0,
-          views: parseInt(get('Views')) || 0,
-          favorites: parseInt(get('Favorites')) || 0,
-          comments: parseInt(get('Comments')) || 0,
-          words: parseInt(get('Words')) || 0,
-          readingTime: parseInt(get('Reading Time')) || 0,
-          date: get('Date'),
-          tags: get('Tags') ? get('Tags').split(', ') : [],
-          series: get('Series'),
-          isHot: get('Hot') === 'true',
-          category,
-          filename: file,
-          filePath,
-        });
+        storyIndex.push(await parseStoryEntry(path.join(catPath, file), file, category));
       } catch {
         // skip unreadable files
       }
@@ -116,6 +131,24 @@ async function buildIndex() {
 
   storyIndex.sort((a, b) => a.titleLower.localeCompare(b.titleLower));
   console.log(`Indexed ${storyIndex.length} stories across ${categories.length} categories`);
+}
+
+// Add (or replace) specific newly-scraped files in the in-memory index without
+// rebuilding the whole thing — cheap enough to run after every refresh.
+async function indexNewFiles(category, filenames) {
+  if (!filenames || filenames.length === 0) return;
+  const catPath = path.join(path.resolve(STORIES_DIR), category);
+  for (const file of filenames) {
+    try {
+      const entry = await parseStoryEntry(path.join(catPath, file), file, category);
+      const existing = storyIndex.findIndex(s => s.category === category && s.filename === file);
+      if (existing !== -1) storyIndex[existing] = entry;
+      else storyIndex.push(entry);
+    } catch {
+      // skip unreadable files
+    }
+  }
+  storyIndex.sort((a, b) => a.titleLower.localeCompare(b.titleLower));
 }
 
 const SORT_OPTIONS = {
@@ -623,6 +656,38 @@ app.get('/api/scraper/progress', (req, res) => {
   }
 });
 
+// Set up the shared activeTask slot and kick off the underlying operation.
+// Returns the operation promise (resolves with the task result). Callers are
+// responsible for checking `activeTask` is free before calling.
+function launchTask(task, category) {
+  const abortController = new AbortController();
+  const outputDir = path.join(STORIES_DIR, category);
+  activeTask = {
+    task,
+    category,
+    abortController,
+    progress: { task, category, phase: 'starting' },
+    startedAt: new Date().toISOString(),
+  };
+
+  const onProgress = (data) => { activeTask.progress = { ...data, category }; };
+  const opts = { onProgress, signal: abortController.signal };
+
+  if (task === 'scrape') return scrapeCategory(category, outputDir, opts);
+  if (task === 'feed') {
+    // Dedupe against stories already indexed, keyed on the stable URL slug
+    // (the on-disk filename is title-derived and titles change over time).
+    const knownUrls = new Set(
+      storyIndex
+        .map(s => s.url.match(/\/s\/(.+?)\/?$/)?.[1])
+        .filter(Boolean)
+    );
+    return scrapeNewFromFeed(category, outputDir, { ...opts, knownUrls });
+  }
+  if (task === 'update-metadata') return updateMetadata(outputDir, opts);
+  return fixPages(outputDir, opts);
+}
+
 app.post('/api/scraper/start', (req, res) => {
   const { task, category } = req.body;
   if (!task || !category) return res.status(400).json({ error: 'task and category required' });
@@ -633,24 +698,7 @@ app.post('/api/scraper/start', (req, res) => {
     return res.status(409).json({ error: 'Task already running', progress: activeTask.progress });
   }
 
-  const abortController = new AbortController();
-  const outputDir = `./stories/${category}`;
-  activeTask = {
-    task,
-    abortController,
-    progress: { task, phase: 'starting' },
-    startedAt: new Date().toISOString(),
-  };
-
-  const onProgress = (data) => { activeTask.progress = data; };
-  const opts = { onProgress, signal: abortController.signal };
-
-  let op;
-  if (task === 'scrape') op = scrapeCategory(category, outputDir, opts);
-  else if (task === 'update-metadata') op = updateMetadata(outputDir, opts);
-  else op = fixPages(outputDir, opts);
-
-  op.then(async (result) => {
+  launchTask(task, category).then(async (result) => {
     activeTask.progress = { ...activeTask.progress, phase: 'done', result };
     // Keep result visible for 5 seconds then clear
     setTimeout(() => { if (activeTask?.progress?.phase === 'done') activeTask = null; }, 5000);
@@ -667,6 +715,78 @@ app.post('/api/scraper/start', (req, res) => {
   res.json({ ok: true, task: activeTask.progress });
 });
 
+// --- Feed refresh scheduler ---
+// Polls each category's "new stories" feed (one lightweight request per
+// category) on an interval and fetches only stories not already on disk. Runs
+// serially through the same activeTask slot so it never collides with a
+// manually started task, and re-entry is guarded by `refreshing`.
+let lastRefresh = null;
+let refreshing = false;
+
+async function runRefresh() {
+  if (refreshing) { console.log('[refresh] skipped — already refreshing'); return { skipped: true }; }
+  if (activeTask) { console.log('[refresh] skipped — a task is already running'); return { skipped: true }; }
+
+  const categories = await listCategories();
+  if (categories.length === 0) { console.log('[refresh] no categories'); return { categories: 0 }; }
+
+  refreshing = true;
+  const summary = [];
+  try {
+    for (const category of categories) {
+      if (activeTask) break; // a manual task grabbed the slot between iterations
+      try {
+        const result = await launchTask('feed', category);
+        if (result.fetched > 0) {
+          console.log(`[refresh] ${category}: ${result.fetched} new (of ${result.totalStoriesFound} in feed)`);
+        }
+        summary.push({ category, fetched: result.fetched, skipped: result.skipped, errors: result.errors, feedSize: result.totalStoriesFound });
+        activeTask = null;
+        // Index just the new files — no full rebuild needed.
+        await indexNewFiles(category, result.fetchedItems);
+      } catch (err) {
+        console.error(`[refresh] ${category}: ${err.message}`);
+        summary.push({ category, error: err.message });
+        activeTask = null;
+      }
+    }
+
+    const newStories = summary.reduce((sum, r) => sum + (r.fetched || 0), 0);
+    lastRefresh = { finishedAt: new Date().toISOString(), newStories, summary };
+    await saveRefresh(lastRefresh);
+    if (newStories > 0) console.log(`[refresh] complete — ${newStories} new stor${newStories === 1 ? 'y' : 'ies'} fetched`);
+    return lastRefresh;
+  } finally {
+    refreshing = false;
+  }
+}
+
+function scheduleRefresh() {
+  if (process.env.REFRESH_ENABLED === 'false') {
+    console.log('Feed refresh disabled (REFRESH_ENABLED=false).');
+    return;
+  }
+  const minutes = Math.max(5, parseInt(process.env.REFRESH_INTERVAL_MIN) || 60);
+  console.log(`Feed refresh scheduled every ${minutes} min.`);
+  setInterval(() => {
+    runRefresh().catch(err => console.error('[refresh] failed:', err.message));
+  }, minutes * 60 * 1000);
+}
+
+// Manually trigger a feed refresh now. Returns immediately; follow progress via
+// /api/scraper/progress.
+app.post('/api/scraper/refresh', (req, res) => {
+  if (refreshing || activeTask) {
+    return res.status(409).json({ error: 'A task is already running', progress: activeTask?.progress });
+  }
+  runRefresh().catch(err => console.error('[refresh] failed:', err.message));
+  res.json({ ok: true, message: 'Refresh started' });
+});
+
+app.get('/api/scraper/refresh', (req, res) => {
+  res.json({ lastRun: lastRefresh });
+});
+
 app.post('/api/scraper/stop', (req, res) => {
   if (!activeTask) return res.json({ ok: true, message: 'Nothing running' });
   activeTask.abortController.abort();
@@ -681,8 +801,17 @@ app.post('/api/reindex', async (req, res) => {
 // Static frontend
 app.use(express.static('public'));
 
-// Start
-await buildIndex();
+// Restore the last refresh summary immediately so the landing-page banner is
+// available right away — independent of the (slow) full index build below.
+loadRefresh().then(r => { lastRefresh = r; });
+
+// Start — index in background so the server is immediately available
+buildIndex().then(() => {
+  console.log('Indexing complete.');
+  // Start the recurring feed refresh once the index is ready (it uses the
+  // in-memory index to dedupe by URL).
+  scheduleRefresh();
+});
 
 // Try HTTPS with mkcert certs, fall back to HTTP
 const certFiles = [

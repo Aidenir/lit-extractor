@@ -1,0 +1,23 @@
+node_modules
+dist
+.git
+.github
+*.log
+.DS_Store
+._*
+
+# Large data / archives — provided at runtime via a mounted volume
+stories
+stories.tar.xz.*
+bookmarks.json
+progress.json
+history.json
+read.json
+reading-lists.json
+scraper-progress.json
+*.pem
+
+# Vite / GitHub Pages frontend (not used by the server)
+src
+index.html
+vite.config.js

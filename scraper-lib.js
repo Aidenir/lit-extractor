@@ -11,6 +11,12 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function fetchWithTimeout(url, opts = {}, ms = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(url, { ...opts, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 function sanitizeFilename(name) {
   return name.replace(/[<>:"/\\|?*]/g, '_').replace(/\s+/g, ' ').trim().substring(0, 200);
 }
@@ -24,11 +30,13 @@ function extractStoriesFromPage(html) {
   if (!refMatch) return [];
 
   const promiseRef = refMatch[1];
-  const resolveMarker = `$R[26]($R[${promiseRef}],`;
-  const resolveIdx = html.indexOf(resolveMarker);
-  if (resolveIdx === -1) return [];
+  // The data is delivered via a resolve call: $R[<n>]($R[<promiseRef>], <data>).
+  // The leading $R[<n>] index changes between site bundle builds (it was 26,
+  // now 22), so match it dynamically rather than hardcoding the number.
+  const resolveMatch = html.match(new RegExp(`\\$R\\[\\d+\\]\\(\\$R\\[${promiseRef}\\],`));
+  if (!resolveMatch) return [];
 
-  const afterResolve = html.substring(resolveIdx + resolveMarker.length);
+  const afterResolve = html.substring(resolveMatch.index + resolveMatch[0].length);
   if (afterResolve.startsWith('null)')) return [];
 
   let depth = 1;
@@ -60,7 +68,7 @@ async function fetchCategoryPage(categorySlug, letter, page) {
   const pageSuffix = page === 1 ? '' : `-${page}`;
   const url = `${BASE_URL}/c/${categorySlug}/${letter}${pageSuffix}`;
 
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' },
   });
 
@@ -74,7 +82,7 @@ async function fetchCategoryPage(categorySlug, letter, page) {
 }
 
 function extractPageTextFromHtml(html) {
-  const match = html.match(/pageText:"([\s\S]*?)"(?:,|\})/);
+  const match = html.match(/pageText:"((?:[^"\\]|\\[\s\S])*)"(?:,|\})/);
   if (!match) return '';
   return match[1]
     .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
@@ -84,8 +92,8 @@ function extractPageTextFromHtml(html) {
     .replace(/\\\\/g, '\\');
 }
 
-async function fetchStoryContent(storySlug) {
-  const apiRes = await fetch(`${STORY_API}/${storySlug}?page=1`, {
+export async function fetchStoryContent(storySlug) {
+  const apiRes = await fetchWithTimeout(`${STORY_API}/${storySlug}?page=1`, {
     headers: { 'User-Agent': UA, 'Accept': 'application/json' },
   });
   if (!apiRes.ok) throw new Error(`HTTP ${apiRes.status} for story ${storySlug}`);
@@ -114,7 +122,7 @@ async function fetchStoryContent(storySlug) {
 
   let allText = '';
   for (let page = 1; page <= totalPages; page++) {
-    const htmlRes = await fetch(`${BASE_URL}/s/${storySlug}?page=${page}`, {
+    const htmlRes = await fetchWithTimeout(`${BASE_URL}/s/${storySlug}?page=${page}`, {
       headers: { 'User-Agent': UA },
     });
     if (!htmlRes.ok) throw new Error(`HTTP ${htmlRes.status} for story HTML ${storySlug} page ${page}`);
@@ -134,7 +142,7 @@ async function fetchStoryContent(storySlug) {
 
 async function fetchStoryMeta(storySlug) {
   const url = `${STORY_API}/${storySlug}?page=1`;
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: { 'User-Agent': UA, 'Accept': 'application/json' },
   });
 
@@ -167,7 +175,7 @@ async function fetchStoryMeta(storySlug) {
 
 async function fetchCategoryLetters(categorySlug) {
   const url = `${BASE_URL}/c/${categorySlug}/*`;
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' },
   });
 
@@ -186,6 +194,93 @@ async function fetchCategoryLetters(categorySlug) {
 
   if (letters.length === 0) return [{ letter: '*', pageCount: 1 }];
   return letters;
+}
+
+// Fetch the category landing page (a single request) and extract the recently
+// published stories it embeds, newest first. Far lighter than crawling every
+// alphabetical listing page. Results are scoped to this category's numeric id
+// so cross-category stories in the page's sliders are excluded.
+export async function fetchCategoryFeed(categorySlug) {
+  const url = `${BASE_URL}/c/${categorySlug}`;
+  const response = await fetchWithTimeout(url, {
+    headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' },
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  const html = await response.text();
+
+  // Derive this category's numeric id as the most frequent `category:N` on the
+  // page: the landing page is overwhelmingly its own category's stories, while
+  // cross-category sliders contribute only scattered other ids. This is far more
+  // robust than matching a fixed serialization order.
+  const catCounts = {};
+  for (const m of html.matchAll(/category:(\d+)/g)) catCounts[m[1]] = (catCounts[m[1]] || 0) + 1;
+  const cid = Object.entries(catCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+
+  const re = /title:"([^"]+)",type:"story",url:"([^"]+)"/g;
+  const seen = new Set();
+  const stories = [];
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const [, title, slug] = m;
+    if (seen.has(slug)) continue;
+    // Within the same serialized object the category id and publish date follow
+    // shortly after the url; look ahead a bounded window for both.
+    const win = html.substring(m.index, m.index + 700);
+    const cm = win.match(/category:(\d+)/);
+    if (cid && (!cm || cm[1] !== cid)) continue; // belongs to a different category
+    const dm = win.match(/date_approve:"(\d{2}\/\d{2}\/\d{4})"/);
+    seen.add(slug);
+    stories.push({ url: slug, title, date: dm ? dm[1] : '' });
+  }
+
+  // Sort newest first (MM/DD/YYYY → YYYYMMDD); undated entries sink to the end.
+  const key = (d) => { const [mm, dd, yy] = (d || '').split('/'); return d ? `${yy}${mm}${dd}` : '0'; };
+  stories.sort((a, b) => key(b.date).localeCompare(key(a.date)));
+  return stories;
+}
+
+// Scrape only the stories surfaced by the category's "new" feed, skipping any
+// already on disk. Returns the list of newly written filenames so callers can
+// index them incrementally.
+export async function scrapeNewFromFeed(categorySlug, outputDir, { onProgress, signal, knownUrls } = {}) {
+  fs.mkdirSync(outputDir, { recursive: true });
+  const stories = await fetchCategoryFeed(categorySlug);
+
+  let fetched = 0, skipped = 0, errors = 0;
+  const fetchedItems = [];
+
+  for (let i = 0; i < stories.length; i++) {
+    if (signal?.aborted) throw new Error('Aborted');
+    const story = stories[i];
+    const filename = sanitizeFilename(story.title) + '.txt';
+    const filepath = path.join(outputDir, filename);
+
+    onProgress?.({
+      task: 'feed', phase: 'fetching',
+      current: i + 1, total: stories.length, item: story.title,
+      fetched, skipped, errors, totalStoriesFound: stories.length,
+    });
+
+    // Skip by stable URL slug first (titles drift over time, so a filename
+    // derived from the title would miss renamed stories and re-download them),
+    // then by filename as a fallback.
+    if (knownUrls?.has(story.url) || fs.existsSync(filepath)) { skipped++; continue; }
+
+    try {
+      const storyData = await fetchStoryContent(story.url);
+      if (!storyData.content || storyData.content.trim().length === 0) { errors++; continue; }
+      const header = buildHeader(storyData, `${BASE_URL}/s/${story.url}`, storyData.totalPages);
+      fs.writeFileSync(filepath, `${header}\n\n${'='.repeat(60)}\n\n${storyData.content}`, 'utf-8');
+      fetched++;
+      fetchedItems.push(filename);
+      await sleep(DELAY_MS);
+    } catch {
+      errors++;
+    }
+  }
+
+  onProgress?.({ task: 'feed', phase: 'done', fetched, skipped, errors, totalStoriesFound: stories.length });
+  return { totalStoriesFound: stories.length, fetched, skipped, errors, fetchedItems };
 }
 
 function buildHeader(meta, url, totalPages) {

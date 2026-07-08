@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lit-extractor-v2';
+const CACHE_NAME = 'lit-extractor-v3';
 const SHELL_ASSETS = ['/', '/index.html', '/app.js', '/style.css', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.json'];
 
 self.addEventListener('install', (e) => {

@@ -1,0 +1,25 @@
+services:
+  lit-extractor:
+    build: .
+    image: lit-extractor
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      PORT: 3001
+      STORIES_DIR: /data/stories
+      DATA_DIR: /data
+      # Periodic feed refresh: polls each category's "new stories" feed and
+      # fetches only stories not already on disk. Set REFRESH_ENABLED=false to
+      # disable; REFRESH_INTERVAL_MIN is the poll interval (default 60, min 5).
+      REFRESH_ENABLED: ${REFRESH_ENABLED:-true}
+      REFRESH_INTERVAL_MIN: ${REFRESH_INTERVAL_MIN:-60}
+    volumes:
+      # Scraped stories — bind-mount the local directory so existing
+      # downloads are served and new scrapes persist on the host.
+      - ./stories:/data/stories
+      # JSON state (bookmarks, progress, history, read, reading-lists).
+      - app-data:/data
+    restart: unless-stopped
+
+volumes:
+  app-data:

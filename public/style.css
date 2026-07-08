@@ -909,6 +909,23 @@ aside h3 {
 }
 
 /* Quick views */
+#refresh-banner:not(:empty) {
+  margin-bottom: 16px;
+}
+
+.refresh-info {
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.refresh-info strong {
+  color: var(--accent-light);
+}
+
 #quick-views {
   margin-bottom: 24px;
 }

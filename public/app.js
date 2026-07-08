@@ -317,6 +317,28 @@ function clearAllFilters() {
 
 // --- Quick views (top stories on home page) ---
 
+// Shows when the catalog was last refreshed by the daily scrape and how many
+// new stories it pulled in. Only on the unfiltered landing page.
+async function renderRefreshBanner() {
+  const container = document.getElementById('refresh-banner');
+  if (!container) return;
+  if (hasActiveFilters() || currentPage > 1 || currentSearch || currentAuthor) {
+    container.innerHTML = '';
+    return;
+  }
+  try {
+    const res = await fetch('/api/scraper/refresh');
+    const { lastRun } = await res.json();
+    if (!lastRun || !lastRun.finishedAt) { container.innerHTML = ''; return; }
+    const count = lastRun.newStories ?? (lastRun.summary || []).reduce((sum, r) => sum + (r.fetched || 0), 0);
+    const when = new Date(lastRun.finishedAt).toLocaleString();
+    container.innerHTML = `<div class="refresh-info">Last refreshed ${escapeHtml(when)} · `
+      + `<strong>${count.toLocaleString()}</strong> new ${count === 1 ? 'story' : 'stories'} fetched</div>`;
+  } catch {
+    container.innerHTML = '';
+  }
+}
+
 let quickViewsLoaded = false;
 
 async function renderQuickViews() {
@@ -386,6 +408,7 @@ async function fetchStories(push = true, skipScroll = false) {
   renderStoryList(data.stories);
   renderPagination();
   renderActiveFilters();
+  renderRefreshBanner();
   renderQuickViews();
 
   if (push) pushState(buildHash());
