@@ -8,3 +8,4 @@ history.json
 progress.json
 scraper-progress.json
 *.pem
+android/
